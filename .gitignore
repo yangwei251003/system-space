@@ -1,0 +1,9 @@
+.tools/
+out/
+node_modules/
+dist/
+bin/
+obj/
+*.user
+*.tmp
+*.log
