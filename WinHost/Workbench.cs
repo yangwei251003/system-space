@@ -34,8 +34,19 @@ internal sealed class Workbench
             case "snapshot":
                 return await Task.Run(diagnostics.Snapshot);
             case "startScan":
+            {
                 RequireIdle();
-                diagnostics.StartScan();
+                var mode = ReadString(parameters, "mode", optional: true) ?? "quick";
+                var volumeId = ReadString(parameters, "volumeId", optional: true);
+                if (mode != "quick" && mode != "deep") throw new ArgumentException("请选择快速扫描或指定磁盘的深度扫描。");
+                if (mode == "deep" && (volumeId is null || diagnostics.GetVolumeRoot(volumeId) is null))
+                    throw new ArgumentException("请选择一块当前可访问的本地磁盘。");
+                diagnostics.StartScan(mode, volumeId);
+                return new { };
+            }
+            case "forgetScanHabits":
+                RequireIdle();
+                diagnostics.ForgetScanHabits();
                 return new { };
             case "cancelScan":
                 diagnostics.CancelScan();
@@ -171,8 +182,10 @@ internal sealed class Workbench
             Record(receipt);
             if (preview.Kind is "deleteTemp" or "recycle" && items.Any(item => item.Status == "success"))
             {
-                diagnostics.CancelScan();
-                diagnostics.StartScan();
+                var successfulIds = items.Where(item => item.Status == "success").Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+                diagnostics.NoteCleanedPaths(preview.Targets.Where(target => successfulIds.Contains(target.Id))
+                    .Select(target => target.File!.Path));
+                diagnostics.RefreshAfterAction(successfulIds);
             }
             return receipt;
         }

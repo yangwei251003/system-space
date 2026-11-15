@@ -307,7 +307,7 @@ button.volume-row:hover { background: #f5f8f5; border-color: #e4ede5; }
   .app-shell { grid-template-columns: 70px minmax(0,1fr); }
   .sidebar { padding: 21px 9px 13px; }
   .brand { margin: 0 auto 38px; }
-  .brand-name, .navigation button span, .navigation .active i, .sidebar-meta div { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; white-space: nowrap; }
+  .brand-name, .navigation .nav-label, .navigation .active i, .sidebar-meta div { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; white-space: nowrap; }
   .navigation button { justify-content: center; }
   .sidebar-meta { justify-content: center; }
   .memory-card { padding: 19px 17px 15px; }

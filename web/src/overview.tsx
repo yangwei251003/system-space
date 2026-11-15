@@ -1,5 +1,5 @@
 import { ArrowDownRight, ArrowRight, ArrowUpRight, CircleAlert, HardDrive, MemoryStick, SearchCheck, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
-import type { Scan, Snapshot, Volume } from './model'
+import type { MemorySample, Scan, Snapshot, Volume } from './model'
 import { bytes, percent } from './model'
 import { MemoryChart } from './charts'
 
@@ -9,28 +9,40 @@ function Size({ value }: { value?: number }) {
   return <><span>{amount}</span><small>{unit}</small></>
 }
 
-export function MemoryCard({ snapshot, trend, onView }: { snapshot?: Snapshot; trend: number[]; onView?: () => void }) {
+export function MemoryCard({ snapshot, trend, onView }: { snapshot?: Snapshot; trend: MemorySample[]; onView?: () => void }) {
   const memory = snapshot?.memory
-  const used = memory && memory.totalBytes - memory.availableBytes
-  const rate = memory && percent(used || 0, memory.totalBytes)
+  const available = memory?.availableBytes
+  const used = memory && Math.max(0, memory.totalBytes - memory.availableBytes)
+  const standby = memory?.standbyBytes
+  const standbyInAvailable = memory && standby !== undefined ? Math.min(memory.availableBytes, standby) : undefined
+  const rate = memory ? percent(used || 0, memory.totalBytes) : undefined
+  const standbyRate = memory && standbyInAvailable !== undefined ? percent(standbyInAvailable, memory.totalBytes) : 0
   return (
     <article className="memory-card entrance">
       <div className="memory-head">
-        <div className="card-identity"><span className="memory-icon"><MemoryStick size={21} aria-hidden /></span><div><p>物理内存</p><span>RAM</span></div></div>
-        {rate !== undefined && <span className={'memory-status' + (rate >= 90 ? ' is-high' : '')}><i />{rate >= 90 ? '占用偏高' : '正在监测'}</span>}
+        <div className="card-identity"><span className="memory-icon"><MemoryStick size={23} aria-hidden /></span><div><p>物理内存</p><span>{memory ? '共 ' + bytes(memory.totalBytes) : '正在读取容量'}</span></div></div>
+        {rate !== undefined && <span className={'memory-status' + (rate >= 90 ? ' is-high' : '')}><i />{rate >= 90 ? '可用空间偏低' : '正在监测'}</span>}
       </div>
       <div className="memory-numbers">
-        <div><p>当前已使用</p><div className="reading"><Size value={used} /></div></div>
+        <div><p>当前可用</p><div className="reading"><Size value={available} /></div></div>
         <div className="memory-totals">
-          <div><span>可用</span><strong>{memory ? bytes(memory.availableBytes) : '—'}</strong></div>
-          <div><span>总容量</span><strong>{memory ? bytes(memory.totalBytes) : '—'}</strong></div>
+          <div><span>正在使用</span><strong>{bytes(used)}</strong></div>
+          <div><span>待机缓存（可用内）</span><strong>{bytes(standby)}</strong></div>
         </div>
       </div>
+      {memory && <div className="memory-allocation">
+        <div className="memory-track" role="img" aria-label={'正在使用 ' + bytes(used) + '，可用 ' + bytes(available) + (standby !== undefined ? '，可用中含待机缓存 ' + bytes(standby) : '')}>
+          <i className="used" style={{ width: rate + '%' }} /><i className="standby" style={{ width: standbyRate + '%' }} />
+        </div>
+        <div className="memory-legend"><span><i className="used" />使用中</span>{standby !== undefined && <span><i className="standby" />待机缓存</span>}<span><i className="free" />{standby !== undefined ? '其余可用' : '可用'}</span></div>
+      </div>}
       <MemoryChart points={trend} />
-      {onView && <button className="memory-link" type="button" onClick={onView}>查看进程 <ArrowUpRight size={15} aria-hidden /></button>}
+      {onView && <button className="memory-link" type="button" onClick={onView}>查看应用占用 <ArrowUpRight size={15} aria-hidden /></button>}
     </article>
   )
 }
+
+
 
 export function VolumeBar({ volume, onClick }: { volume: Volume; onClick?: () => void }) {
   const rate = percent(volume.totalBytes - volume.freeBytes, volume.totalBytes)
@@ -48,7 +60,7 @@ export function VolumeBar({ volume, onClick }: { volume: Volume; onClick?: () =>
 type Props = {
   snapshot?: Snapshot
   scan?: Scan
-  trend: number[]
+  trend: MemorySample[]
   onMemory: () => void
   onDisk: (volume?: string) => void
   onCleanup: (category: 'recommended' | 'review' | 'keep') => void

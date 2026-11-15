@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Entry } from './model'
-import { bytes } from './model'
+import type { Entry, MemorySample } from './model'
+import { bytes, timeLabel } from './model'
 
-export function MemoryChart({ points }: { points: number[] }) {
+const windowMs = 60_000
+const chartPad = 5
+
+export function MemoryChart({ points }: { points: MemorySample[] }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [hover, setHover] = useState<number | null>(null)
+  const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
-  const selected = hover === null ? points.length - 1 : Math.min(points.length - 1, hover)
+  const selected = activeIndex === null ? points.length - 1 : Math.min(points.length - 1, activeIndex)
   const reading = points[selected]
-  const low = Math.max(0, Math.floor((Math.min(...points, 75) - 9) / 20) * 20)
-  const high = Math.min(100, Math.ceil((Math.max(...points, 25) + 9) / 20) * 20)
+  const latest = points.at(-1)
 
   useEffect(() => {
     const element = canvas.current
@@ -24,81 +26,105 @@ export function MemoryChart({ points }: { points: number[] }) {
     const { width, height } = size
     if (!element || !width || !height) return
     const scale = Math.min(window.devicePixelRatio || 1, 2)
-    element.width = width * scale
-    element.height = height * scale
+    element.width = Math.round(width * scale)
+    element.height = Math.round(height * scale)
     const context = element.getContext('2d')
     if (!context) return
     context.scale(scale, scale)
+    const x = (at: number) => chartPad + (width - chartPad * 2) * Math.max(0, (at - (latest?.at ?? 0) + windowMs) / windowMs)
+    const y = (percent: number) => chartPad + (height - chartPad * 2) * (1 - percent / 100)
 
-    const pad = 5
-    const position = (index: number, value: number) => ({
-      x: pad + (width - pad * 2) * (points.length === 1 ? 1 : index / (points.length - 1)),
-      y: pad + (height - pad * 2) * (1 - (value - low) / (high - low)),
-    })
-    context.strokeStyle = 'rgba(231, 255, 244, .17)'
+    context.strokeStyle = 'rgba(231, 255, 244, .22)'
     context.lineWidth = 1
     context.setLineDash([3, 5])
-    for (let row = 0; row < 4; row++) {
-      const y = pad + (height - pad * 2) * row / 3
+    for (const tick of [0, 25, 50, 75, 100]) {
       context.beginPath()
-      context.moveTo(pad, y)
-      context.lineTo(width - pad, y)
+      context.moveTo(chartPad, y(tick))
+      context.lineTo(width - chartPad, y(tick))
       context.stroke()
     }
     context.setLineDash([])
-    if (!points.length) return
+    if (!reading) return
 
-    const gradient = context.createLinearGradient(0, 0, 0, height)
-    gradient.addColorStop(0, 'rgba(119, 247, 179, .46)')
-    gradient.addColorStop(1, 'rgba(119, 247, 179, .02)')
-    const coordinates = points.map((value, index) => position(index, value))
-    const first = coordinates[0]
-    const last = coordinates.at(-1)!
-    context.beginPath()
-    context.moveTo(first.x, first.y)
-    coordinates.slice(1).forEach(point => context.lineTo(point.x, point.y))
-    context.lineTo(last.x, height)
-    context.lineTo(first.x, height)
-    context.closePath()
-    context.fillStyle = gradient
-    context.fill()
+    const gradient = context.createLinearGradient(0, chartPad, 0, height)
+    gradient.addColorStop(0, 'rgba(119, 247, 179, .50)')
+    gradient.addColorStop(1, 'rgba(119, 247, 179, .04)')
+    const segments: MemorySample[][] = []
+    for (const point of points) {
+      const tail = segments.at(-1)
+      if (tail && point.at - tail.at(-1)!.at <= 7000) tail.push(point)
+      else segments.push([point])
+    }
 
-    context.beginPath()
-    context.moveTo(first.x, first.y)
-    coordinates.slice(1).forEach(point => context.lineTo(point.x, point.y))
-    context.lineWidth = 2.4
-    context.lineJoin = 'round'
-    context.strokeStyle = '#9af9bd'
-    context.stroke()
-
-    const marker = coordinates[selected]
-    if (hover !== null) {
+    for (const segment of segments) {
+      if (segment.length < 2) continue
+      const coordinates = segment.map(point => ({ x: x(point.at), y: y(point.usedPercent) }))
+      const first = coordinates[0]
+      const last = coordinates.at(-1)!
       context.beginPath()
-      context.strokeStyle = 'rgba(234, 255, 243, .5)'
+      context.moveTo(first.x, first.y)
+      coordinates.slice(1).forEach(point => context.lineTo(point.x, point.y))
+      context.lineTo(last.x, y(0))
+      context.lineTo(first.x, y(0))
+      context.closePath()
+      context.fillStyle = gradient
+      context.fill()
+
+      context.beginPath()
+      context.moveTo(first.x, first.y)
+      coordinates.slice(1).forEach(point => context.lineTo(point.x, point.y))
+      context.lineWidth = 2.2
+      context.lineJoin = 'round'
+      context.strokeStyle = '#9af9bd'
+      context.stroke()
+    }
+
+    const markerX = x(reading.at)
+    const markerY = y(reading.usedPercent)
+    if (activeIndex !== null) {
+      context.beginPath()
+      context.strokeStyle = 'rgba(234, 255, 243, .55)'
       context.lineWidth = 1
-      context.moveTo(marker.x, 0)
-      context.lineTo(marker.x, height)
+      context.moveTo(markerX, y(100))
+      context.lineTo(markerX, y(0))
       context.stroke()
     }
     context.beginPath()
     context.fillStyle = '#9af9bd'
-    context.arc(marker.x, marker.y, 4.2, 0, Math.PI * 2)
+    context.arc(markerX, markerY, 3.7, 0, Math.PI * 2)
     context.fill()
-  }, [points, size, low, high, hover, selected])
+  }, [points, size, activeIndex, reading, latest])
 
   return (
     <div className="memory-chart">
-      <div className="chart-header"><span>近期内存使用率</span>{reading !== undefined && <span>{hover === null ? '当前 ' : '采样 '}{reading}%</span>}</div>
-      <canvas ref={canvas} role="img" aria-label={points.length ? '内存使用率，当前 ' + points.at(-1) + '%，' + points.length + ' 个采样点' : '等待内存采样'}
-        onPointerMove={event => {
-          if (points.length) {
+      <div className="chart-header"><span>物理内存使用率 · 最近 60 秒</span>{reading && <span aria-live={activeIndex === null ? 'off' : 'polite'}>{activeIndex === null ? '当前' : timeLabel(new Date(reading.at).toISOString())} {reading.usedPercent}%</span>}</div>
+      <div className="chart-frame">
+        <div className="chart-scale" aria-hidden><span>100%</span><span>50%</span><span>0%</span></div>
+        <canvas ref={canvas} role="img" tabIndex={points.length > 1 ? 0 : undefined}
+          aria-label={latest ? '物理内存使用率当前 ' + latest.usedPercent + '%。使用左右方向键查看采样点。' : '等待内存采样'}
+          onKeyDown={event => {
+            if (points.length < 2 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+            event.preventDefault()
+            const index = event.key === 'Home' ? 0 : event.key === 'End' ? points.length - 1 : selected + (event.key === 'ArrowLeft' ? -1 : 1)
+            setActiveIndex(Math.max(0, Math.min(points.length - 1, index)))
+          }}
+          onPointerMove={event => {
+            if (!latest) return
             const bounds = event.currentTarget.getBoundingClientRect()
-            setHover(Math.max(0, Math.min(points.length - 1, Math.round((event.clientX - bounds.left) / bounds.width * (points.length - 1)))))
-          }
-        }} onPointerLeave={() => setHover(null)} />
+            const offset = event.clientX - bounds.left - chartPad
+            const at = latest.at - windowMs + windowMs * Math.max(0, Math.min(1, offset / (bounds.width - chartPad * 2)))
+            const nearest = points.reduce((best, point, index) => Math.abs(point.at - at) < Math.abs(points[best].at - at) ? index : best, 0)
+            setActiveIndex(nearest)
+          }}
+          onBlur={() => setActiveIndex(null)}
+          onPointerLeave={() => setActiveIndex(null)} />
+      </div>
+      <div className="chart-time" aria-hidden><span>60 秒前</span><span>30 秒前</span><span>现在</span></div>
     </div>
   )
 }
+
+
 
 const colors = ['#9fcab6', '#c6d8e8', '#b9d1b3', '#eddcb3', '#d5dacb', '#e0d6ee', '#d0dfda', '#dce5ca']
 

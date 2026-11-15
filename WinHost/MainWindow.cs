@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -9,7 +10,7 @@ internal sealed class MainWindow : Form
 {
     private const string Host = "system-space.local";
     private const string AppUrl = "https://" + Host + "/index.html";
-    private readonly Diagnostics diagnostics = new();
+    private readonly Diagnostics diagnostics;
     private readonly Workbench workbench;
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(238, 242, 250) };
     private readonly string appData;
@@ -19,11 +20,15 @@ internal sealed class MainWindow : Form
     private bool initialized;
     private bool closing;
     private long firstSnapshotMs;
+    private object? probeMetrics;
+    private CoreWebView2Environment? environment;
+    private bool? webViewVisible;
 
     public MainWindow(string appData, string? probePath)
     {
         this.appData = appData;
         this.probePath = probePath;
+        diagnostics = new Diagnostics(appData);
         workbench = new Workbench(diagnostics, appData);
         Text = "余量";
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
@@ -67,6 +72,9 @@ internal sealed class MainWindow : Form
             if (closing) return;
             await view.EnsureCoreWebView2Async(env);
             if (closing) return;
+            environment = env;
+            environment.ProcessInfosChanged += OnWebViewProcessesChanged;
+            OnWebViewProcessesChanged(environment, null);
             var core = view.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -103,7 +111,7 @@ internal sealed class MainWindow : Form
 
             initialized = true;
             core.Navigate(AppUrl);
-            diagnostics.StartScan();
+            diagnostics.StartScan("quick");
         }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -139,7 +147,23 @@ internal sealed class MainWindow : Form
             var parameters = message.TryGetProperty("params", out var value) ? value : default;
             var result = await workbench.Dispatch(method, parameters, Handle);
             if (closing) return;
-            if (method == "snapshot" && firstSnapshotMs == 0) firstSnapshotMs = started.ElapsedMilliseconds;
+            if (method == "snapshot" && firstSnapshotMs == 0)
+                firstSnapshotMs = started.ElapsedMilliseconds;
+            if (method == "snapshot" && probePath is not null)
+            {
+                var snapshot = JsonSerializer.SerializeToElement(result, Workbench.Json);
+                var memory = snapshot.GetProperty("memory");
+                probeMetrics = new
+                {
+                    totalBytes = memory.GetProperty("totalBytes").GetInt64(),
+                    availableBytes = memory.GetProperty("availableBytes").GetInt64(),
+                    standbyAvailable = memory.TryGetProperty("standbyBytes", out _),
+                    commitAvailable = memory.TryGetProperty("commitLimitBytes", out _),
+                    applications = snapshot.TryGetProperty("applications", out var apps) ? apps.GetArrayLength() : 0,
+                    ownProcesses = snapshot.TryGetProperty("appFootprint", out var own) ? own.GetProperty("processCount").GetInt32() : 0,
+                    ownPrivateBytes = snapshot.TryGetProperty("appFootprint", out own) ? own.GetProperty("privateResidentBytes").GetInt64() : 0,
+                };
+            }
             Send(new { id, ok = true, result });
         }
         catch (Exception exception)
@@ -156,7 +180,37 @@ internal sealed class MainWindow : Form
         view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, Workbench.Json));
     }
 
-    private void NotifyVisibility() => Send(new { eventName = "visibility", visible = WindowState != FormWindowState.Minimized });
+    private void OnWebViewProcessesChanged(object? sender, object? args)
+    {
+        if (closing || environment is null) return;
+        try
+        {
+            diagnostics.SetOwnWebViewProcessIds(environment.GetProcessInfos().Select(process => process.ProcessId).ToArray());
+        }
+        catch (Exception exception) when (exception is COMException or NotImplementedException)
+        {
+            // Older WebView2 builds can still report the host process.
+        }
+    }
+
+    private void NotifyVisibility()
+    {
+        if (!initialized || closing) return;
+        var visible = WindowState != FormWindowState.Minimized;
+        if (webViewVisible == visible) return;
+        webViewVisible = visible;
+        try
+        {
+            view.CoreWebView2.MemoryUsageTargetLevel = visible
+                ? CoreWebView2MemoryUsageTargetLevel.Normal
+                : CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch (Exception exception) when (exception is COMException or NotImplementedException)
+        {
+            // Visibility is still sent if this WebView2 version lacks a memory target hint.
+        }
+        Send(new { eventName = "visibility", visible });
+    }
 
     private async Task ProbeUiAsync()
     {
@@ -165,7 +219,11 @@ internal sealed class MainWindow : Form
             while (!closing && started.Elapsed.TotalSeconds < 25)
             {
                 await Task.Delay(125);
-                if (firstSnapshotMs == 0) continue;
+                if (firstSnapshotMs == 0 || probeMetrics is null) continue;
+                var scan = JsonSerializer.SerializeToElement(diagnostics.ScanStatus(), Workbench.Json);
+                var scanStatus = scan.GetProperty("status").GetString();
+                if (scanStatus is "idle" or "running") continue;
+                if (scanStatus != "complete") throw new InvalidOperationException("启动测试中快速扫描未完成。");
                 var ui = await view.CoreWebView2.ExecuteScriptAsync("""
                     (() => ({title:document.title,content:document.body.innerText.length,
                             bridge:typeof window.chrome?.webview?.postMessage === 'function',
@@ -177,6 +235,16 @@ internal sealed class MainWindow : Form
                 File.WriteAllText(probePath!, JsonSerializer.Serialize(new
                 {
                     firstSnapshotMs,
+                    completedScanMs = started.ElapsedMilliseconds,
+                    scan = new
+                    {
+                        mode = scan.GetProperty("mode").GetString(),
+                        files = scan.GetProperty("files").GetInt64(),
+                        folders = scan.GetProperty("folders").GetInt64(),
+                        tempFiles = scan.GetProperty("temporary").GetArrayLength(),
+                        priorities = scan.GetProperty("priorities").GetArrayLength(),
+                    },
+                    metrics = probeMetrics,
                     evidence = evidence.RootElement,
                 }, Workbench.Json));
                 Close();
@@ -214,6 +282,7 @@ internal sealed class MainWindow : Form
             return;
         }
         closing = true;
+        if (environment is not null) environment.ProcessInfosChanged -= OnWebViewProcessesChanged;
         diagnostics.Dispose();
     }
 }

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, Check, ChevronRight, CircleAlert, Clock3, HardDrive, History, LayoutGrid, LoaderCircle, MemoryStick, RotateCw, ScanLine, ShieldCheck, Sparkles, Square, X } from 'lucide-react'
+import { Check, ChevronRight, CircleAlert, Clock3, Gauge, HardDrive, History, LayoutGrid, LoaderCircle, MemoryStick, ShieldCheck, Sparkles, Square, X, Zap } from 'lucide-react'
 import { api, isDemo, subscribeVisibility } from './bridge'
 import { demoTrend } from './demo'
-import type { ActionRequest, Preview, Receipt, Recycle, Scan, Snapshot } from './model'
-import { actionTitles, bytes, percent, scanText, timeLabel } from './model'
+import type { ActionRequest, ApplicationSample, MemorySample, Preview, Receipt, Recycle, Scan, ScanRequest, Snapshot } from './model'
+import { actionTitles, bytes, percent, timeLabel } from './model'
 import { AlertPanel, Overview } from './overview'
-import { CleanupPanel, DiskPanel, HistoryPanel, MemoryPanel, ReceiptDetails } from './panels'
+import { CleanupPanel, DiskPanel, HistoryPanel, ReceiptDetails } from './panels'
 import type { Category } from './panels'
+import { MemoryPanel } from './memory'
+import { ScanBoard } from './scan'
 
 type Page = 'overview' | 'memory' | 'disk' | 'cleanup' | 'history'
 const pages = [
-  { id: 'overview', label: '系统总览', icon: LayoutGrid, detail: '查看当前内存、磁盘余量与优先处理项。' },
-  { id: 'memory', label: '内存用量', icon: MemoryStick, detail: '看清哪些进程正在占用物理内存。' },
+  { id: 'overview', label: '系统总览', icon: LayoutGrid, detail: '查看可用内存、磁盘余量与可清理项目。' },
+  { id: 'memory', label: '内存用量', icon: MemoryStick, detail: '区分当前可用、待机缓存和各应用实际驻留。' },
   { id: 'disk', label: '磁盘空间', icon: HardDrive, detail: '从磁盘全貌逐层查看目录和大文件。' },
   { id: 'cleanup', label: '清理建议', icon: Sparkles, detail: '了解每项操作的影响，再决定要释放什么。' },
   { id: 'history', label: '操作记录', icon: History, detail: '查看每次清理的处理明细与实测变化。' },
@@ -81,7 +83,9 @@ export function App() {
   const [updatedScan, setUpdatedScan] = useState(false)
   const [scanEpoch, setScanEpoch] = useState(0)
   const [scanBusy, setScanBusy] = useState(false)
-  const [trend, setTrend] = useState<number[]>(isDemo ? demoTrend : [])
+  const [forgetBusy, setForgetBusy] = useState(false)
+  const [trend, setTrend] = useState<MemorySample[]>(isDemo ? demoTrend : [])
+  const [appSamples, setAppSamples] = useState<Map<string, ApplicationSample[]>>(new Map())
   const [volumeId, setVolumeId] = useState('')
   const [category, setCategory] = useState<Category>('recommended')
   const [recycle, setRecycle] = useState<{ id: string; data: Recycle }>()
@@ -113,7 +117,21 @@ export function App() {
       if (snapshotRequest.current !== sequence) return
       setSnapshot(next)
       setSnapshotError('')
-      setTrend(prev => [...prev.slice(-29), percent(next.memory.totalBytes - next.memory.availableBytes, next.memory.totalBytes)])
+      const at = Date.parse(next.at)
+      if (Number.isFinite(at)) {
+        const usedPercent = percent(next.memory.totalBytes - next.memory.availableBytes, next.memory.totalBytes)
+        setTrend(prev => [...prev.filter(sample => sample.at < at && sample.at >= at - 60_000).slice(-47), { at, usedPercent }])
+        setAppSamples(previous => {
+          const measured = new Map<string, ApplicationSample[]>()
+          for (const application of next.applications || []) {
+            const resident = application.privateResidentBytes
+            if (resident === undefined) continue
+            const recent = previous.get(application.id)?.filter(sample => sample.at < at && sample.at >= at - 60_000).slice(-29) || []
+            measured.set(application.id, [...recent, { at, bytes: resident }])
+          }
+          return measured
+        })
+      }
     } catch (error) {
       if (snapshotRequest.current === sequence) setSnapshotError(errorText(error))
     } finally {
@@ -193,22 +211,36 @@ export function App() {
     }
   }
 
-  async function scanAction(stop = false) {
+  async function scanAction(request?: ScanRequest) {
     if (scanBusy) return
     setScanBusy(true)
     try {
-      if (stop) await api.cancelScan()
+      if (!request) await api.cancelScan()
       else {
-        await api.startScan()
+        await api.startScan(request)
         setUpdatedScan(false)
         setScanEpoch(prev => prev + 1)
       }
       await refreshScan(true)
-      if (!stop) void refreshSnapshot(true)
+      if (request) void refreshSnapshot(true)
     } catch (error) {
       setNotice({ text: errorText(error), warn: true })
     } finally {
       setScanBusy(false)
+    }
+  }
+
+  async function forgetScanHabits() {
+    if (forgetBusy) return
+    setForgetBusy(true)
+    try {
+      await api.forgetScanHabits()
+      await refreshScan(true)
+      setNotice({ text: '已重置扫描习惯，下次快速扫描从默认范围开始。' })
+    } catch (error) {
+      setNotice({ text: errorText(error), warn: true })
+    } finally {
+      setForgetBusy(false)
     }
   }
 
@@ -265,12 +297,12 @@ export function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <button className="brand" onClick={() => navigate('overview')} aria-label="余量系统总览">
-          <span className="brand-mark"><Activity size={21} strokeWidth={2.4} aria-hidden /></span>
+          <span className="brand-mark"><Gauge size={24} strokeWidth={2.25} aria-hidden /></span>
           <span className="brand-name"><strong>余量</strong><small>电脑空间管理</small></span>
         </button>
         <nav className="navigation" aria-label="主要导航">
-          {pages.map(({ id, label, icon: Icon }) => <button className={page === id ? 'active' : ''} type="button" key={id} onClick={() => navigate(id)} aria-current={page === id ? 'page' : undefined}>
-            <Icon size={19} strokeWidth={1.75} aria-hidden /><span>{label}</span>{page === id && <i />}
+          {pages.map(({ id, label, icon: Icon }) => <button className={page === id ? 'active' : ''} type="button" key={id} data-page={id} onClick={() => navigate(id)} aria-current={page === id ? 'page' : undefined}>
+            <span className="nav-icon"><Icon size={17} strokeWidth={1.8} aria-hidden /></span><span className="nav-label">{label}</span>{page === id && <i />}
           </button>)}
         </nav>
         <div className="sidebar-meta"><ShieldCheck size={18} aria-hidden /><div><strong>{isDemo ? '网页交互演示' : '本机运行'}</strong><span>{isDemo ? '使用样例数据' : '扫描数据只留本机'}</span></div></div>
@@ -288,29 +320,24 @@ export function App() {
           <header className="page-header">
             <div><h1 ref={mainTitle} tabIndex={-1}>{currentPage.label}</h1><p>{currentPage.detail}</p></div>
             {page !== 'history' && <div className="page-actions">
-              {progress && scan && <button className="button secondary" type="button" disabled={scanBusy} onClick={() => void scanAction(true)}><Square size={14} aria-hidden /> 停止扫描</button>}
-              <button className="button primary" type="button" disabled={scanBusy || progress} onClick={() => void scanAction()}>
-                {progress ? <LoaderCircle className="spinner" size={17} aria-hidden /> : <RotateCw size={17} aria-hidden />}
-                {progress ? '正在分析' : '重新分析'}
+              {progress && scan && <button className="button secondary" type="button" disabled={scanBusy} onClick={() => void scanAction()}><Square size={14} aria-hidden /> 停止扫描</button>}
+              <button className="button primary" type="button" disabled={scanBusy || progress} onClick={() => void scanAction({ mode: 'quick' })}>
+                {progress ? <LoaderCircle className="spinner" size={17} aria-hidden /> : <Zap size={17} aria-hidden />}
+                {progress ? '正在扫描' : '快速扫描'}
               </button>
             </div>}
           </header>
 
           {snapshotError && <AlertPanel type="warn" text={'本机指标未能更新。' + snapshotError} />}
-          {page !== 'history' && <div className={'scan-band' + (progress ? ' scanning' : '')}>
-            <div className="scan-identity"><span className="scan-icon">{progress ? <ScanLine size={19} aria-hidden /> : scan?.status === 'complete' ? <Check size={19} aria-hidden /> : <CircleAlert size={19} aria-hidden />}</span>
-              <div><strong role="status">{scanError ? '扫描状态暂不可用' : scan ? scanText(scan) : '正在连接分析'}</strong><p>{scanError || scan?.error || (progress ? '优先检查可清理项目，再统计磁盘目录。' : updatedScan ? '操作已更新磁盘余量。重新分析可刷新目录占用。' : scan?.status === 'cancelled' ? '已保留停止前读取的部分结果。' : '已汇总可访问目录和清理候选。')}</p></div></div>
-            {scan && <div className="scan-counts"><span><b>{scan.files.toLocaleString('zh-CN')}</b> 个文件</span><span><b>{scan.folders.toLocaleString('zh-CN')}</b> 个目录</span>{scan.skipped > 0 && <span><b>{scan.skipped.toLocaleString('zh-CN')}</b> 项跳过</span>}</div>}
-            {progress && scan?.currentPath && <span className="current-path" title={scan.currentPath}>{scan.currentPath}</span>}
-            {progress && <div className="scan-progress"><i /></div>}
-          </div>}
+          {page !== 'history' && <ScanBoard scan={scan} scanError={scanError} progress={progress} resultsChanged={updatedScan} forgetBusy={forgetBusy} onForget={() => void forgetScanHabits()} />}
 
           {page === 'overview' && <Overview snapshot={snapshot} scan={scan} trend={trend}
             onMemory={() => navigate('memory')}
             onDisk={id => { if (id) setVolumeId(id); navigate('disk') }}
             onCleanup={next => { setCategory(next); navigate('cleanup') }} />}
-          {page === 'memory' && <MemoryPanel snapshot={snapshot} trend={trend} run={request => void prepare(request)} />}
+          {page === 'memory' && <MemoryPanel snapshot={snapshot} trend={trend} appSamples={appSamples} run={request => void prepare(request)} />}
           {page === 'disk' && <DiskPanel key={(volume?.id || '') + scanEpoch} volume={volume} volumes={volumes} scan={scan} setVolume={setVolumeId}
+            deepDisabled={scanBusy || progress} onDeep={id => void scanAction({ mode: 'deep', volumeId: id })}
             openLocation={openLocation} openStorage={() => void action(api.openStorageSettings, isDemo ? '演示中已模拟打开存储设置。' : '已请求打开 Windows 存储设置。')} />}
           {page === 'cleanup' && <CleanupPanel volume={volume} volumes={volumes} scan={scan} recycle={recycle?.id === volume?.id ? recycle?.data : undefined}
             category={category} setCategory={setCategory} setVolume={setVolumeId} run={request => void prepare(request)} openRecycle={openRecycle}

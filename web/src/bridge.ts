@@ -1,4 +1,4 @@
-import type { ActionRequest, Preview, Receipt, Recycle, Scan, Snapshot, Entry } from './model'
+import type { ActionRequest, Preview, Receipt, Recycle, Scan, ScanRequest, Snapshot, Entry } from './model'
 import { demo } from './demo'
 
 interface WebView {
@@ -57,7 +57,8 @@ function call<T>(method: string, params: object = {}): Promise<T> {
 
 export const api = {
   snapshot: () => call<Snapshot>('snapshot'),
-  startScan: () => call<object>('startScan'),
+  startScan: (request: ScanRequest) => call<object>('startScan', request),
+  forgetScanHabits: () => call<object>('forgetScanHabits'),
   scanStatus: () => call<Scan>('scanStatus'),
   cancelScan: () => call<object>('cancelScan'),
   directory: (id: string) => call<{ entries: Entry[] }>('directory', { id }),

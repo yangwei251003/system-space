@@ -23,6 +23,7 @@ internal static class Program
         {
             TestDelete(folder, localTemp);
             TestDiagnostics(folder);
+            TestHabits(folder);
             TestWorkbench(folder);
             TestCloseWindow(folder);
             Console.WriteLine("PASS: all native integration assertions");
@@ -92,11 +93,22 @@ internal static class Program
         var available = memory.GetProperty("availableBytes").GetInt64();
         var total = memory.GetProperty("totalBytes").GetInt64();
         Check(total > 0 && available > 0 && available <= total, "real physical memory sample");
+        Check(memory.GetProperty("standbyBytes").GetInt64() <= available && memory.GetProperty("freeBytes").GetInt64() <= available,
+            "standby and completely free bytes are included in availability");
+        Check(memory.GetProperty("commitBytes").GetInt64() > 0 &&
+              memory.GetProperty("commitLimitBytes").GetInt64() >= memory.GetProperty("commitBytes").GetInt64(),
+            "system commit meter has an independent Windows limit");
+        var applications = snapshot.GetProperty("applications").EnumerateArray().ToArray();
+        Check(applications.Length > 0 && applications.All(app => app.GetProperty("processCount").GetInt32() > 0),
+            "processes are aggregated into real application groups");
+        Check(snapshot.GetProperty("appFootprint").GetProperty("processCount").GetInt32() == 1,
+            "host-only fixture footprint excludes unrelated WebView2 groups");
         var drive = new DriveInfo(Path.GetPathRoot(folder)!);
         var volume = snapshot.GetProperty("volumes").EnumerateArray().Single(x => x.GetProperty("id").GetString() == drive.Name[..2]);
         Check(volume.GetProperty("totalBytes").GetInt64() == drive.TotalSize, "authoritative Windows volume size");
 
         diagnostics.StartScan();
+        Check(Serialize(diagnostics.ScanStatus()).GetProperty("mode").GetString() == "quick", "ordinary startup starts a scoped quick scan");
         Check(SpinWait.SpinUntil(() => Serialize(diagnostics.ScanStatus()).GetProperty("files").GetInt64() > 0, 5000), "scan progresses asynchronously");
         diagnostics.CancelScan();
         var after = Serialize(diagnostics.ScanStatus()).GetProperty("status").GetString();
@@ -108,7 +120,23 @@ internal static class Program
         Reject(() => api.Dispatch("executeAction", Parameters(new { token = "fabricated-token" }), 0).GetAwaiter().GetResult(), "unknown action token rejected");
         Reject(() => api.Dispatch("prepareAction", Parameters(new { kind = "emptyRecycle", ids = Array.Empty<string>(), volumeId = drive.Name[..2] }), 0).GetAwaiter().GetResult(),
             "empty recycle action requires prior user-facing bin inspection");
+        Reject(() => api.Dispatch("startScan", Parameters(new { mode = "deep" }), 0).GetAwaiter().GetResult(),
+            "deep scan requires an explicit ready local volume");
         Reject(() => api.Dispatch("arbitraryCommand", Parameters(new { }), 0).GetAwaiter().GetResult(), "unregistered app message rejected");
+    }
+
+    private static void TestHabits(string folder)
+    {
+        var viewed = Path.Combine(folder, "viewed");
+        var cleaned = Path.Combine(folder, "cleaned");
+        var habits = new ScanHabits(folder);
+        habits.Record(viewed, cleaned: false);
+        habits.Record(cleaned, cleaned: true);
+        var reread = new ScanHabits(folder);
+        Check(reread.Priorities().SequenceEqual(new[] { cleaned, viewed }),
+            "local scan priorities persist and confirmed cleanup outranks one view");
+        reread.Clear();
+        Check(new ScanHabits(folder).Priorities().Length == 0, "scan priorities can be reset");
     }
 
     private static void TestWorkbench(string folder)
@@ -138,6 +166,7 @@ internal static class Program
         var receipt = Serialize(workbench.Dispatch("executeAction", execute, 0).GetAwaiter().GetResult());
         Check(receipt.GetProperty("items")[0].GetProperty("status").GetString() == "success" && !File.Exists(item),
             "preview token executes only the selected temporary fixture");
+        Check(diagnostics.GetFile(id!) is null, "successful action removes its candidate without triggering a fresh volume walk");
         Check(receipt.TryGetProperty("beforeBytes", out _) && receipt.TryGetProperty("afterBytes", out _),
             "receipt includes before and after observations");
         var history = Serialize(workbench.Dispatch("history", Parameters(new { }), 0).GetAwaiter().GetResult());

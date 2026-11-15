@@ -1,41 +1,13 @@
 import { useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, File, Folder, HardDrive, History, MemoryStick, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, File, Folder, FolderSearch, HardDrive, History, ShieldCheck, Trash2 } from 'lucide-react'
 import { api } from './bridge'
 import { Treemap } from './charts'
-import type { ActionRequest, Candidate, Entry, Receipt, Recycle, Scan, Snapshot, Volume } from './model'
+import type { ActionRequest, Candidate, Entry, Receipt, Recycle, Scan, Volume } from './model'
 import { actionTitles, bytes, timeLabel } from './model'
-import { AlertPanel, Empty, MemoryCard, VolumeBar } from './overview'
+import { AlertPanel, Empty, VolumeBar } from './overview'
 
 export type Category = 'recommended' | 'review' | 'keep'
 type Run = (request: ActionRequest) => void
-
-export function MemoryPanel({ snapshot, trend, run }: { snapshot?: Snapshot; trend: number[]; run: Run }) {
-  const [query, setQuery] = useState('')
-  const [limit, setLimit] = useState(18)
-  const processes = (snapshot?.processes || []).filter(item => (item.name + ' ' + item.pid).toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) => b.workingSetBytes - a.workingSetBytes)
-  return (
-    <section className="memory-page">
-      <MemoryCard snapshot={snapshot} trend={trend} />
-      <article className="surface panel process-panel entrance">
-        <div className="section-heading"><div><h2>进程占用排行</h2><p>按当前物理内存工作集排序</p></div><span className="counter-label">{processes.length} 个进程</span></div>
-        <label className="search-field"><Search size={17} aria-hidden /><input value={query} onChange={event => { setQuery(event.target.value); setLimit(18) }} placeholder="搜索进程名称或 PID" aria-label="搜索进程名称或 PID" /></label>
-        <div className="process-cols"><span>进程</span><span>工作集</span><span>操作</span></div>
-        <div className="row-list">
-          {processes.slice(0, limit).map(process => (
-            <div className="process-row" key={process.id}>
-              <div className="item-identity"><span className="row-icon"><MemoryStick size={17} aria-hidden /></span><div><strong title={process.name}>{process.name}</strong><small>PID {process.pid}</small></div></div>
-              <span className="numeric">{bytes(process.workingSetBytes)}</span>
-              {process.canClose ? <button className="button secondary compact-button" onClick={() => run({ kind: 'closeApp', ids: [process.id] })}>请求关闭</button> : <span className="muted preserve">建议保留</span>}
-            </div>
-          ))}
-          {!processes.length && <div className="quiet row-empty">{snapshot ? '没有符合条件的进程。' : '正在读取进程…'}</div>}
-        </div>
-        {processes.length > limit && <button className="button secondary show-more" onClick={() => setLimit(prev => prev + 18)}>查看更多进程</button>}
-        <AlertPanel text="工作集包含可能被进程共享的物理内存页。实际释放量取决于 Windows 和其他进程。关闭前请保存工作。应用可能弹出保存窗口，其他窗口或后台进程也可能继续运行。" />
-      </article>
-    </section>
-  )
-}
 
 type DiskProps = {
   volume?: Volume
@@ -44,14 +16,17 @@ type DiskProps = {
   setVolume: (id: string) => void
   openLocation: (id: string) => void
   openStorage: () => void
+  deepDisabled: boolean
+  onDeep: (id: string) => void
 }
-export function DiskPanel({ volume, volumes, scan, setVolume, openLocation, openStorage }: DiskProps) {
+export function DiskPanel({ volume, volumes, scan, setVolume, openLocation, openStorage, deepDisabled, onDeep }: DiskProps) {
   const [trail, setTrail] = useState<{ entry: Entry; entries: Entry[] }[]>([])
   const [loadingId, setLoadingId] = useState('')
   const [error, setError] = useState('')
   const [limit, setLimit] = useState(16)
   const sequence = useRef(0)
-  const rootEntries = scan?.volumes.find(item => item.id === volume?.id)?.entries || []
+  const scannedVolume = scan?.volumes.find(item => item.id === volume?.id)
+  const rootEntries = scannedVolume?.entries || []
   const entries = [...(trail.at(-1)?.entries || rootEntries)].sort((a, b) => b.bytes - a.bytes)
 
   async function open(entry: Entry) {
@@ -89,7 +64,10 @@ export function DiskPanel({ volume, volumes, scan, setVolume, openLocation, open
             {volumes.map(item => <option key={item.id} value={item.id}>{item.id} {item.label}</option>)}
           </select></label>
         </div>
-        {volume && <div className="selected-volume"><VolumeBar volume={volume} /></div>}
+        {volume && <div className="selected-volume">
+          <VolumeBar volume={volume} />
+          <div className="disk-scope-action"><div><strong>深入检查 {volume.id}</strong><p>读取此盘可访问的目录，耗时随文件数量变化。</p></div><button type="button" className="button deep-button compact-button" onClick={() => onDeep(volume.id)} disabled={deepDisabled}><FolderSearch size={16} aria-hidden /> 深度扫描 {volume.id}</button></div>
+        </div>}
         <nav className="directory-trail" aria-label="当前目录">
           <button type="button" className="text-button" onClick={() => goBack(0)} disabled={!trail.length}><HardDrive size={15} aria-hidden />{volume?.id || '磁盘'}</button>
           {trail.map(({ entry }, index) => <span key={entry.id}><ChevronRight size={14} aria-hidden /><button className="text-button" type="button" onClick={() => goBack(index + 1)} disabled={index === trail.length - 1}>{entry.name}</button></span>)}
@@ -109,10 +87,10 @@ export function DiskPanel({ volume, volumes, scan, setVolume, openLocation, open
             </div>
             {entries.length > limit && <button className="button secondary show-more" onClick={() => setLimit(prev => prev + 16)}>查看更多项目</button>}
           </>
-        ) : <Empty title={scan?.status === 'running' ? '正在收集目录大小' : '暂无已扫描的子项目'} detail={scan?.status === 'running' ? '读到可用结果后，此处会逐步显示。' : '此目录可能为空、尚未扫描，或当前账号无法访问。'} disk />}
+        ) : <Empty title={scan?.status === 'running' ? '正在收集目录大小' : '暂无已扫描的子项目'} detail={scan?.status === 'running' ? '读到可用结果后，此处会逐步显示。' : !scannedVolume && scan?.mode === 'deep' ? '本次结果未列入这块磁盘。可切回已扫描的磁盘或深度扫描当前磁盘。' : '此目录可能不在本次范围内，或当前账号无法访问。'} disk />}
       </article>
       <article className="surface panel entrance disk-side">
-        <h2>扫描范围</h2>
+        <div className="section-heading"><div className="card-identity"><span className="stat-icon azure"><FolderSearch size={20} aria-hidden /></span><div><h2>扫描覆盖</h2><p>{scan?.scopeLabel || '按本次可读取目录统计'}</p></div></div></div>
         <dl className="count-stats"><div><dt>已检查文件</dt><dd>{(scan?.files || 0).toLocaleString('zh-CN')}</dd></div><div><dt>已检查目录</dt><dd>{(scan?.folders || 0).toLocaleString('zh-CN')}</dd></div><div><dt>跳过项目</dt><dd>{(scan?.skipped || 0).toLocaleString('zh-CN')}</dd></div>{scan?.excluded !== undefined && <div><dt>保护或排除</dt><dd>{scan.excluded.toLocaleString('zh-CN')}</dd></div>}{scan?.unavailable !== undefined && <div><dt>无法访问</dt><dd>{scan.unavailable.toLocaleString('zh-CN')}</dd></div>}{scan?.scannedBytes !== undefined && <div><dt>已测量文件大小</dt><dd>{bytes(scan.scannedBytes)}</dd></div>}</dl>
         <p className="quiet">磁盘占用来自 Windows。目录图使用可读取文件的逻辑大小。带 ≥ 的目录仍在统计；目录大小可能与磁盘实际占用不同。</p>
         <button className="button secondary compact-button" onClick={openStorage}>Windows 存储设置 <ArrowUpRight size={15} aria-hidden /></button>

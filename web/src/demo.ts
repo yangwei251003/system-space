@@ -1,4 +1,4 @@
-import type { ActionKind, Candidate, Entry, Process, Receipt, Scan, Volume } from './model'
+import type { ActionKind, Application, AppProcess, Candidate, Entry, Process, Receipt, Scan, ScanPriority, ScanRequest, Volume } from './model'
 
 const GB = 1024 ** 3
 const MB = 1024 ** 2
@@ -40,11 +40,35 @@ const largeFiles: Scan['largeFiles'] = [
 const bucket = new Map([['C:', { itemCount: 8, bytes: 1.18 * GB, available: true }], ['D:', { itemCount: 3, bytes: 447 * MB, available: true }]])
 const history: Receipt[] = []
 const usedValues = [57, 57, 56, 59, 58, 60, 61, 58, 58, 60, 62, 60, 61, 61, 62, 63, 62, 61, 62, 63, 62, 64, 63, 64, 64, 63, 64, 62, 63, 63]
-export const demoTrend = usedValues.slice()
+export const demoTrend = usedValues.map((usedPercent, index) => ({ at: Date.now() - (usedValues.length - index) * 2000, usedPercent }))
 let sample = 0
 let memoryUse = 0
 let scanStartedAt = Date.now()
 let cancelled = false
+let activeScan: ScanRequest = { mode: 'quick' }
+const defaultPriorities: ScanPriority[] = [
+  { name: '临时文件', path: 'C:\\Users\\演示用户\\AppData\\Local\\Temp', reason: '默认检查 · 可清理临时文件' },
+  { name: '下载', path: 'C:\\Users\\演示用户\\Downloads', reason: '默认检查 · 大文件核实' },
+]
+const remembered = new Map<string, ScanPriority>([['D:\\项目', { name: '项目', path: 'D:\\项目', reason: '最近手动查看' }]])
+let activePriorities = [...defaultPriorities, ...remembered.values()]
+let hasChanges = false
+
+function appGroup(id: string, name: string, children: AppProcess[]): Application {
+  return {
+    id, name,
+    processCount: children.length,
+    privateResidentBytes: children.reduce((sum, child) => sum + (child.privateResidentBytes ?? 0), 0),
+    privateCommitBytes: children.reduce((sum, child) => sum + (child.privateCommitBytes ?? 0), 0),
+    processes: children,
+  }
+}
+
+const selfGroup = appGroup('system-space', '余量', [
+  { pid: 9906, name: '余量', privateResidentBytes: 38 * MB, privateCommitBytes: 55 * MB, workingSetBytes: 85 * MB },
+  { pid: 9907, name: '界面运行时', privateResidentBytes: 130 * MB, privateCommitBytes: 151 * MB, workingSetBytes: 213 * MB },
+  { pid: 9908, name: '图形服务', privateResidentBytes: 56 * MB, privateCommitBytes: 73 * MB, workingSetBytes: 111 * MB },
+])
 let nextId = 0
 const previews = new Map<string, { kind: ActionKind; ids: string[]; volumeId?: string }>()
 
@@ -53,38 +77,87 @@ function erase<T extends { id: string }>(array: T[], id: string): T | undefined 
   return index >= 0 ? array.splice(index, 1)[0] : undefined
 }
 
+function recordActionHabit(path: string) {
+  const parent = path.slice(0, path.lastIndexOf('\\'))
+  if (parent) remembered.set(parent, { name: parent.split('\\').at(-1) || parent, path: parent, reason: '曾在此成功处理候选' })
+}
+
 export async function demo(method: string, params: object): Promise<unknown> {
-  const request = params as { id?: string; kind?: ActionKind; ids?: string[]; token?: string; volumeId?: string }
+  const request = params as { id?: string; kind?: ActionKind; ids?: string[]; token?: string; volumeId?: string; mode?: ScanRequest['mode'] }
   switch (method) {
     case 'snapshot': {
-      const used = usedValues[(usedValues.length - 1 + sample++) % usedValues.length] * .32 * GB + memoryUse
-      return { at: new Date().toISOString(), memory: { totalBytes: 32 * GB, availableBytes: 32 * GB - Math.max(0, used) }, volumes: exampleVolumes.slice(), processes: processes.slice() }
+      const elapsedSamples = sample++
+      const jitter = Math.sin(elapsedSamples / 3)
+      const used = (20.1 + jitter * .35) * GB + memoryUse
+      const available = 32 * GB - Math.max(0, used)
+      const apps = processes.map(process => {
+        const children: AppProcess[] = [{
+          pid: process.pid, name: process.name, workingSetBytes: process.workingSetBytes,
+          privateResidentBytes: process.workingSetBytes * (.77 + jitter * .025), privateCommitBytes: process.workingSetBytes * 1.24,
+        }]
+        if (process.pid === 4312) children.push(
+          { pid: 4336, name: '浏览器渲染器', privateResidentBytes: (265 + jitter * 55) * MB, privateCommitBytes: 512 * MB, workingSetBytes: 303 * MB },
+          { pid: 4355, name: '浏览器图形进程', privateResidentBytes: 223 * MB, privateCommitBytes: 358 * MB, workingSetBytes: 285 * MB },
+        )
+        return appGroup(process.id, process.name, children)
+      })
+      const { processCount, privateResidentBytes, privateCommitBytes } = selfGroup
+      return {
+        at: new Date().toISOString(),
+        memory: {
+          totalBytes: 32 * GB, availableBytes: available, standbyBytes: 7.3 * GB, freeBytes: available - 7.3 * GB,
+          commitBytes: (24.4 + jitter * .12) * GB + memoryUse, commitLimitBytes: 42.5 * GB, pagesInPerSecond: Math.max(0, 1.2 + jitter * 1.2),
+        },
+        volumes: exampleVolumes.slice(), processes: processes.slice(), applications: [...apps, selfGroup],
+        appFootprint: { processCount, privateResidentBytes, privateCommitBytes },
+      }
     }
     case 'startScan':
       scanStartedAt = Date.now()
       cancelled = false
+      hasChanges = false
+      activeScan = request.mode === 'deep' ? { mode: 'deep', volumeId: request.volumeId } : { mode: 'quick' }
+      activePriorities = activeScan.mode === 'quick' ? [...defaultPriorities, ...remembered.values()].slice(0, 6) : []
+      return {}
+    case 'forgetScanHabits':
+      remembered.clear()
       return {}
     case 'cancelScan':
       cancelled = true
       return {}
     case 'scanStatus': {
       const elapsed = Date.now() - scanStartedAt
-      const running = elapsed < 2100 && !cancelled
-      const progress = Math.min(elapsed / 2100, 1)
+      const deep = activeScan.mode === 'deep'
+      const duration = deep ? 3500 : 2100
+      const running = elapsed < duration && !cancelled
+      const progress = Math.min(elapsed / duration, 1)
+      const included = (id: string) => !deep || activeScan.volumeId === id
       return {
         status: cancelled ? 'cancelled' : running ? 'running' : 'complete',
+        mode: activeScan.mode,
+        volumeId: activeScan.volumeId,
+        scopeLabel: deep ? '检查 ' + activeScan.volumeId + ' 的可读目录' : '常见清理位置与最近查看的目录',
+        priorities: activePriorities,
+        limited: !deep,
+        hasChanges,
         phase: progress < .33 ? 'preparing' : progress < .65 ? 'priority' : 'volumes',
-        files: Math.round(progress * 128361),
-        folders: Math.round(progress * 18352),
+        files: Math.round(progress * (deep ? 128361 : 21308)),
+        folders: Math.round(progress * (deep ? 18352 : 972)),
         skipped: Math.round(progress * 29),
-        currentPath: running ? (progress < .6 ? 'C:\\Users\\演示用户' : 'D:\\项目') : '',
-        volumes: [{ id: 'C:', entries: cRoot }, { id: 'D:', entries: dRoot }],
-        temporary: temporary.slice(),
-        largeFiles: largeFiles.slice(),
+        currentPath: running ? (deep ? activeScan.volumeId + '\\' : progress < .6 ? 'C:\\Users\\演示用户' : 'D:\\项目') : '',
+        volumes: [{ id: 'C:', entries: cRoot }, { id: 'D:', entries: dRoot }].filter(volume => included(volume.id)),
+        temporary: temporary.filter(item => included(item.volumeId)),
+        largeFiles: largeFiles.filter(item => included(item.volumeId)),
       } satisfies Scan
     }
-    case 'directory':
-      return { entries: directoryEntries.get(request.id || '') || [] }
+    case 'directory': {
+      const path = request.id?.slice('dir:'.length)
+      const entries = directoryEntries.get(request.id || '')
+      if (request.id?.startsWith('dir:') && path && entries) {
+        remembered.set(path, { name: path.split('\\').at(-1) || path, path, reason: '最近手动查看' })
+      }
+      return { entries: entries || [] }
+    }
     case 'recycleStatus':
       return bucket.get(request.volumeId || '') || { itemCount: 0, bytes: 0, available: false }
     case 'history':
@@ -139,10 +212,12 @@ export async function demo(method: string, params: object): Promise<unknown> {
           const removed = erase(temporary, id)
           label = removed?.name
           if (volume && removed) volume.freeBytes += removed.bytes
+          if (removed) recordActionHabit(removed.path)
         } else if (kind === 'recycle') {
           const removed = erase(largeFiles, id)
           label = removed?.name
           const contents = removed && bucket.get(removed.volumeId)
+          if (removed) recordActionHabit(removed.path)
           if (contents && removed) {
             contents.itemCount++
             contents.bytes += removed.bytes
@@ -151,6 +226,7 @@ export async function demo(method: string, params: object): Promise<unknown> {
         items.push({ id, label: label || id, status: label ? 'success' : 'skipped', detail: label ? '演示中已处理' : '该项目已变化' })
       }
       const receipt: Receipt = { kind, at: new Date().toISOString(), items, volumeId, beforeBytes, afterBytes: volume?.freeBytes }
+      if (kind !== 'closeApp' && items.some(item => item.status === 'success')) hasChanges = true
       history.unshift(receipt)
       return receipt
     }

@@ -11,8 +11,11 @@ internal static partial class Program
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
+        var args = Environment.GetCommandLineArgs();
+        var probePath = args.Length == 3 && args[1] == "--verify-ui" ? args[2] : null;
         using var identity = WindowsIdentity.GetCurrent();
-        using var singleInstance = new Mutex(true, @"Local\SystemSpace.余量." + identity.User?.Value, out var first);
+        var instanceKey = probePath is null ? identity.User?.Value : $"probe.{Environment.ProcessId}";
+        using var singleInstance = new Mutex(true, @"Local\SystemSpace.余量." + instanceKey, out var first);
         if (!first)
         {
             if (!FocusExisting())
@@ -20,9 +23,9 @@ internal static partial class Program
             return;
         }
 
-        var args = Environment.GetCommandLineArgs();
-        var probePath = args.Length == 3 && args[1] == "--verify-ui" ? args[2] : null;
-        var appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SystemSpace");
+        var appData = probePath is null
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SystemSpace")
+            : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(probePath))!, "SystemSpace-Probe");
         try
         {
             Application.Run(new MainWindow(appData, probePath));

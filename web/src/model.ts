@@ -1,14 +1,38 @@
 export type Volume = { id: string; label: string; totalBytes: number; freeBytes: number }
 export type Process = { id: string; name: string; pid: number; workingSetBytes: number; canClose: boolean }
+export type Memory = {
+  totalBytes: number
+  availableBytes: number
+  standbyBytes?: number
+  freeBytes?: number
+  commitBytes?: number
+  commitLimitBytes?: number
+  pagesInPerSecond?: number
+}
+export type MemorySample = { at: number; usedPercent: number }
+export type ApplicationSample = { at: number; bytes: number }
+export type AppFootprint = { processCount: number; privateResidentBytes?: number; privateCommitBytes?: number }
+export type AppProcess = { pid: number; name: string; privateResidentBytes?: number; privateCommitBytes?: number; workingSetBytes?: number }
+export type Application = AppFootprint & { id: string; name: string; processes: AppProcess[] }
 export type Snapshot = {
   at: string
-  memory: { totalBytes: number; availableBytes: number }
+  memory: Memory
+  applications?: Application[]
+  appFootprint?: AppFootprint
   volumes: Volume[]
   processes: Process[]
 }
 export type Entry = { id: string; name: string; path: string; bytes: number; kind: 'folder' | 'file'; isPartial?: boolean }
 export type Candidate = { id: string; name: string; path: string; bytes: number; volumeId: string }
+export type ScanRequest = { mode: 'quick' | 'deep'; volumeId?: string }
+export type ScanPriority = { name: string; path: string; reason: string }
 export type Scan = {
+  mode?: ScanRequest['mode']
+  scopeLabel?: string
+  priorities?: ScanPriority[]
+  limited?: boolean
+  hasChanges?: boolean
+  volumeId?: string
   status: 'idle' | 'running' | 'complete' | 'cancelled' | 'error'
   phase: string
   files: number
@@ -49,8 +73,8 @@ export const actionTitles: Record<ActionKind, string> = {
   deleteTemp: '删除临时文件', recycle: '移入回收站', emptyRecycle: '清空回收站', closeApp: '请求关闭应用',
 }
 
-export function bytes(value: number): string {
-  if (!Number.isFinite(value) || value < 0) return '—'
+export function bytes(value?: number): string {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return '—'
   if (value < 1024) return new Intl.NumberFormat('zh-CN').format(value) + ' B'
   const units = ['KB', 'MB', 'GB', 'TB', 'PB']
   const power = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length)
@@ -71,7 +95,7 @@ export function timeLabel(at: string): string {
 
 export function scanText(scan: Scan): string {
   switch (scan.status) {
-    case 'running': return ({ preparing: '正在准备分析', priority: '正在检查旧临时文件', volumes: '正在统计磁盘目录' } as Record<string, string>)[scan.phase] || '正在分析磁盘'
+    case 'running': return ({ preparing: '正在准备分析', priority: '正在检查旧临时文件', folders: '正在抽查优先文件夹', volumes: '正在统计磁盘目录' } as Record<string, string>)[scan.phase] || '正在分析磁盘'
     case 'complete': return '磁盘分析完成'
     case 'cancelled': return '扫描已停止'
     case 'error': return '扫描未完成'
