@@ -12,7 +12,7 @@ export function ScanBoard({ scan, scanError, progress, resultsChanged, onForget,
 }) {
   const deep = scan?.mode === 'deep'
   const modeLabel = deep ? '深度扫描' : '快速扫描'
-  const status = scanError ? '扫描状态暂不可用' : scan ? scanText(scan) : '正在连接分析'
+  const status = scanError ? '状态暂不可用' : scan ? scanText(scan) : '正在连接分析'
   const scope = scan?.scopeLabel || (deep ? '检查所选磁盘的可读目录' : '检查常见清理位置与本机常看目录')
   const priorities = scan?.priorities || []
   const note = scanError || scan?.error ||
@@ -24,9 +24,9 @@ export function ScanBoard({ scan, scanError, progress, resultsChanged, onForget,
       <div className={'scan-band' + (progress ? ' scanning' : '')}>
         <div className="scan-identity">
           <span className="scan-icon">{scanError || scan?.status === 'error' ? <CircleAlert size={19} aria-hidden /> : deep ? <FolderSearch size={19} aria-hidden /> : <ScanLine size={19} aria-hidden />}</span>
-          <div><span className="scan-mode">{deep ? <HardDrive size={12} aria-hidden /> : <Zap size={12} aria-hidden />}{modeLabel}</span><strong role="status">{status}</strong><p>{scope}</p></div>
+          <div><span className="scan-mode">{deep ? <HardDrive size={12} aria-hidden /> : <Zap size={12} aria-hidden />}{modeLabel}</span><strong role="status" aria-label={modeLabel + ' · ' + status}> · {status}</strong><p>{scope}</p></div>
         </div>
-        {scan && <div className="scan-counts"><span><b>{scan.files.toLocaleString('zh-CN')}</b> 个文件</span><span><b>{scan.folders.toLocaleString('zh-CN')}</b> 个目录</span>{scan.skipped > 0 && <span><b>{scan.skipped.toLocaleString('zh-CN')}</b> 项跳过</span>}</div>}
+        {scan && <div className="scan-counts"><span><b>{scan.files.toLocaleString('zh-CN')}</b> 个文件</span><span><b>{scan.folders.toLocaleString('zh-CN')}</b> 个目录</span><span><b>{scan.skipped.toLocaleString('zh-CN')}</b> 项跳过</span></div>}
         {progress && scan?.currentPath && <span className="current-path" title={scan.currentPath}>{scan.currentPath}</span>}
         {progress && <div className="scan-progress"><i /></div>}
       </div>

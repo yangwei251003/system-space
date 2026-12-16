@@ -97,8 +97,8 @@ export function scanText(scan: Scan): string {
   switch (scan.status) {
     case 'running': return ({ preparing: '正在准备分析', priority: '正在检查旧临时文件', folders: '正在抽查优先文件夹', volumes: '正在统计磁盘目录' } as Record<string, string>)[scan.phase] || '正在分析磁盘'
     case 'complete': return '磁盘分析完成'
-    case 'cancelled': return '扫描已停止'
-    case 'error': return '扫描未完成'
+    case 'cancelled': return '已停止'
+    case 'error': return '未完成'
     default: return '准备分析'
   }
 }

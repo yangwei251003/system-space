@@ -44,7 +44,7 @@ export const demoTrend = usedValues.map((usedPercent, index) => ({ at: Date.now(
 let sample = 0
 let memoryUse = 0
 let scanStartedAt = Date.now()
-let cancelled = false
+let stoppedAt: number | null = null
 let activeScan: ScanRequest = { mode: 'quick' }
 const defaultPriorities: ScanPriority[] = [
   { name: '临时文件', path: 'C:\\Users\\演示用户\\AppData\\Local\\Temp', reason: '默认检查 · 可清理临时文件' },
@@ -114,7 +114,7 @@ export async function demo(method: string, params: object): Promise<unknown> {
     }
     case 'startScan':
       scanStartedAt = Date.now()
-      cancelled = false
+      stoppedAt = null
       hasChanges = false
       activeScan = request.mode === 'deep' ? { mode: 'deep', volumeId: request.volumeId } : { mode: 'quick' }
       activePriorities = activeScan.mode === 'quick' ? [...defaultPriorities, ...remembered.values()].slice(0, 6) : []
@@ -123,10 +123,11 @@ export async function demo(method: string, params: object): Promise<unknown> {
       remembered.clear()
       return {}
     case 'cancelScan':
-      cancelled = true
+      stoppedAt ??= Date.now()
       return {}
     case 'scanStatus': {
-      const elapsed = Date.now() - scanStartedAt
+      const cancelled = stoppedAt !== null
+      const elapsed = (stoppedAt ?? Date.now()) - scanStartedAt
       const deep = activeScan.mode === 'deep'
       const duration = deep ? 3500 : 2100
       const running = elapsed < duration && !cancelled

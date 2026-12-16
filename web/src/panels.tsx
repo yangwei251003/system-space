@@ -1,3 +1,4 @@
+import { scanText } from './model'
 import { useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, File, Folder, FolderSearch, HardDrive, History, ShieldCheck, Trash2 } from 'lucide-react'
 import { api } from './bridge'
@@ -162,6 +163,11 @@ export function CleanupPanel({ volume, volumes, scan, recycle, category, setCate
   const entries = list?.filter(candidate => candidate.volumeId === volume?.id).sort((a, b) => b.bytes - a.bytes) || []
   return (
     <section className="surface panel entrance cleanup-panel">
+      {scan && <p className="scan-note">
+        {scan.mode === 'deep' ? '深度扫描' : '快速扫描'} · {scanText(scan)}。
+        {scan.status === 'cancelled' ? '建议仅基于停止前已读取的部分结果。' : '建议仅基于本次已读取的范围。'}
+        已读 {scan.files.toLocaleString('zh-CN')} 个文件、{scan.folders.toLocaleString('zh-CN')} 个目录，跳过 {scan.skipped.toLocaleString('zh-CN')} 项。
+      </p>}
       <div className="cleanup-head">
         <div className="filter-buttons" aria-label="清理建议分类">{categories.map(item => <button className={item.id === category ? 'active' : ''} type="button" key={item.id} aria-pressed={item.id === category} onClick={() => setCategory(item.id)}>{item.label}</button>)}</div>
         {category !== 'keep' && <label className="select-wrap"><HardDrive size={16} aria-hidden /><select aria-label="清理目标磁盘" value={volume?.id || ''} onChange={event => setVolume(event.target.value)}>
