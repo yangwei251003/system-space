@@ -1,4 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { isDemo } from './bridge'
+
+function changedEntries(prev:Map<string, number>, now:Map<string, number>) {
+  return [...now].filter(([k,v])=>prev.has(k)&&prev.get(k)!==v)
+    .map(([k,v])=>({k,d:v-prev.get(k)!})).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d)).slice(0,4)
+    .map(({k,d})=>k+' · '+(d>0?'+':'')+d.toLocaleString()+' B')
+}
+
 import { Check, ChevronRight, CircleAlert, Crosshair, FolderSearch, HardDrive, Route, ScanLine, Zap } from 'lucide-react'
 import type { Scan } from './model'
 import { scanText } from './model'
@@ -18,12 +26,8 @@ export function ScanBoard({ scan, scanError, progress, resultsChanged, onForget,
     const key=JSON.stringify([scan.mode,scan.volumeId,scan.scopeLabel])
     const now=new Map(scan.volumes.flatMap(v=>v.entries.filter(e=>!e.isPartial).map(e=>[e.path,e.bytes] as const)))
     const prev=baseline.current.get(key)
-    if(!prev || prev.size!==now.size || [...now].some(([k,v])=>prev.get(k)!==v)){
-      setDelta(prev?[...now].filter(([k,v])=>prev.has(k)&&prev.get(k)!==v)
-        .map(([k,v])=>({k,d:v-prev.get(k)!})).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d)).slice(0,4)
-        .map(({k,d})=>k+' · '+(d>0?'+':'')+d.toLocaleString()+' B'):[])
-      baseline.current.set(key,now)
-    }
+    setDelta(prev?changedEntries(prev,now):[])
+    baseline.current.set(key,now)
   },[scan])
   const deep = scan?.mode === 'deep'
   const modeLabel = deep ? '深度扫描' : '快速扫描'
@@ -51,6 +55,12 @@ export function ScanBoard({ scan, scanError, progress, resultsChanged, onForget,
         <div className="priority-body">
           <p>本次打开期间，仅比较同一范围两次完整扫描中均有记录的非部分目录或文件。变化不等于可释放量。</p>
           {delta.length?delta.map(row=><p key={row} style={{overflowWrap:'anywhere'}}>{row}</p>):<p>暂无可比较的变化。请完成同范围扫描后再看。</p>}
+          {isDemo && <details id="compare-sample">
+            <summary>试读两次扫描 · 合成示例</summary>
+            <p>仅演示排序。新增的“照片”没有可比基线，不推算增量。</p>
+            {changedEntries(new Map([['下载',1048576],['临时缓存',8388608]]),
+              new Map([['下载',5242880],['临时缓存',7340032],['照片',9437184]])).map(x=><p key={x}>{x}</p>)}
+          </details>}
           <p>按扫描规则排除 {scan.excluded??'未细分'} 项，访问受限或不可用 {scan.unavailable??'未细分'} 项。跳过项大小未知。</p>
         </div></details>}
       {scan && <details className="scan-priorities">
