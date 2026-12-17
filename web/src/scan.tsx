@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, CircleAlert, Crosshair, FolderSearch, HardDrive, Route, ScanLine, Zap } from 'lucide-react'
 import type { Scan } from './model'
 import { scanText } from './model'
@@ -10,6 +11,20 @@ export function ScanBoard({ scan, scanError, progress, resultsChanged, onForget,
   onForget: () => void
   forgetBusy: boolean
 }) {
+  const baseline=useRef(new Map<string,Map<string,number>>())
+  const [delta,setDelta]=useState<string[]>([])
+  useEffect(()=>{
+    if(scan?.status!=='complete'||scan.limited){setDelta([]);return}
+    const key=JSON.stringify([scan.mode,scan.volumeId,scan.scopeLabel])
+    const now=new Map(scan.volumes.flatMap(v=>v.entries.filter(e=>!e.isPartial).map(e=>[e.path,e.bytes] as const)))
+    const prev=baseline.current.get(key)
+    if(!prev || prev.size!==now.size || [...now].some(([k,v])=>prev.get(k)!==v)){
+      setDelta(prev?[...now].filter(([k,v])=>prev.has(k)&&prev.get(k)!==v)
+        .map(([k,v])=>({k,d:v-prev.get(k)!})).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d)).slice(0,4)
+        .map(({k,d})=>k+' · '+(d>0?'+':'')+d.toLocaleString()+' B'):[])
+      baseline.current.set(key,now)
+    }
+  },[scan])
   const deep = scan?.mode === 'deep'
   const modeLabel = deep ? '深度扫描' : '快速扫描'
   const status = scanError ? '状态暂不可用' : scan ? scanText(scan) : '正在连接分析'
@@ -31,6 +46,13 @@ export function ScanBoard({ scan, scanError, progress, resultsChanged, onForget,
         {progress && <div className="scan-progress"><i /></div>}
       </div>
       {note && <p className="scan-note">{scan?.status === 'complete' ? <Check size={14} aria-hidden /> : <CircleAlert size={14} aria-hidden />}{note}</p>}
+      {scan && <details className="scan-priorities" id="changes">
+        <summary>占用变化与跳过范围 · {scan.skipped} 项跳过</summary>
+        <div className="priority-body">
+          <p>本次打开期间，仅比较同一范围两次完整扫描中均有记录的非部分目录或文件。变化不等于可释放量。</p>
+          {delta.length?delta.map(row=><p key={row} style={{overflowWrap:'anywhere'}}>{row}</p>):<p>暂无可比较的变化。请完成同范围扫描后再看。</p>}
+          <p>按扫描规则排除 {scan.excluded??'未细分'} 项，访问受限或不可用 {scan.unavailable??'未细分'} 项。跳过项大小未知。</p>
+        </div></details>}
       {scan && <details className="scan-priorities">
         <summary><span><Crosshair size={16} aria-hidden /> {priorities.length ? '本次优先位置 · ' + priorities.length : '扫描依据与习惯'}</span><ChevronRight size={15} aria-hidden /></summary>
         <div className="priority-body">
